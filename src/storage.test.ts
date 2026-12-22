@@ -657,3 +657,76 @@ describe('type safety', () => {
     expect(retrieved[0] * 2).toBe(2); // Type inference works
   });
 });
+
+describe('with a working storage', () => {
+  const store = new Map<string, string>();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    store.clear();
+    mockGetItem.mockImplementation(async key => store.get(key) ?? null);
+    mockSetItem.mockImplementation(async (key, value) => {
+      store.set(key, value);
+    });
+    mockRemoveItem.mockImplementation(async key => {
+      store.delete(key);
+    });
+  });
+
+  it('should keep the Unicode line separators', async () => {
+    const text = 'before\u2028middle\u2029after\n';
+    await storeAsync('text', text);
+    expect(await getAsync('text')).toBe(text);
+  });
+
+  it('should keep every chunk below 1MB in UTF-8, without cutting an emoji', async () => {
+    const data = {cjk: '中'.repeat(700_000), emoji: 'a' + '🚀'.repeat(300_000)};
+    await storeAsync('big', data);
+
+    const count = Number(store.get('big'));
+    expect(count).toBe(4);
+    for (let i = 0; i < count; i++) {
+      const chunk = store.get(`big${i}`)!;
+      expect(Buffer.byteLength(chunk)).toBeLessThanOrEqual(1_000_000);
+      // A lone surrogate does not survive the conversion to UTF-8
+      expect(Buffer.from(chunk).toString()).toBe(chunk);
+    }
+    expect(await getAsync('big')).toEqual(data);
+  });
+
+  it('should remove the chunks that shorter data no longer uses', async () => {
+    await storeAsync('key', 'x'.repeat(2_500_000));
+    expect([...store.keys()]).toEqual(['key0', 'key1', 'key2', 'key']);
+    await storeAsync('key', 'short');
+    expect([...store.keys()]).toEqual(['key0', 'key']);
+    expect(await getAsync('key')).toBe('short');
+  });
+
+  it('should leave nothing behind when overwriting fails midway', async () => {
+    await storeAsync('key', 'x'.repeat(2_500_000));
+    mockSetItem
+      .mockImplementationOnce(async (key, value) => {
+        store.set(key, value);
+      })
+      .mockRejectedValueOnce(new Error('Storage full'));
+
+    await expect(storeAsync('key', 'y'.repeat(2_500_000))).rejects.toThrow(
+      'Storage full',
+    );
+    expect(store.size).toBe(0);
+    await expect(getAsync('key')).rejects.toThrow('No data found');
+  });
+
+  it('should keep the former data when nothing could be written', async () => {
+    await storeAsync('key', 'former');
+    mockSetItem.mockRejectedValueOnce(new Error('Storage full'));
+    await expect(storeAsync('key', 'new')).rejects.toThrow('Storage full');
+    expect(await getAsync('key')).toBe('former');
+  });
+
+  it('should explain why undefined cannot be stored', async () => {
+    await expect(storeAsync('key', undefined)).rejects.toThrow(
+      'Cannot store empty data for key "key"',
+    );
+  });
+});

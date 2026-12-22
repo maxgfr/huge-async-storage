@@ -1,10 +1,10 @@
 # huge-async-storage
 
-A robust wrapper around [React Native's AsyncStorage](https://react-native-async-storage.github.io/async-storage/) that enables storage of large data exceeding typical size limitations by intelligently chunking the data.
+A robust wrapper around [React Native's AsyncStorage](https://react-native-async-storage.github.io/async-storage/) that stores values larger than the size of one AsyncStorage entry, by splitting them into chunks.
 
 ## Features
 
-- **Store unlimited data size**: Automatically splits data into 1MB chunks
+- **No per-entry limit**: Splits data into chunks of at most 1MB, so that Android can read them back
 - **TypeScript support**: Full type safety with generics
 - **Promise-based API**: Modern async/await syntax
 - **Error handling**: Comprehensive error messages for debugging
@@ -15,10 +15,12 @@ A robust wrapper around [React Native's AsyncStorage](https://react-native-async
 ## Installation
 
 ```sh
-yarn add huge-async-storage
+yarn add huge-async-storage @react-native-async-storage/async-storage
 # or
-npm install huge-async-storage
+npm install huge-async-storage @react-native-async-storage/async-storage
 ```
+
+AsyncStorage contains native code: React Native links it only when it is a direct dependency of your app.
 
 ## Quick Start
 
@@ -51,14 +53,15 @@ Stores data by splitting it into manageable chunks and saving them to AsyncStora
 #### Throws
 
 - `Error` - If key is empty or whitespace-only
-- `Error` - If data cannot be serialized (e.g., circular references)
+- `Error` - If data cannot be serialized (e.g., circular references, `undefined`)
 - `Error` - If storage operation fails (with automatic cleanup of partial data)
 
 #### Side Effects
 
 - Creates multiple keys in AsyncStorage: `key0`, `key1`, ..., `keyN` for data chunks
 - Stores chunk count under the original `key`
-- On failure, removes all partially written chunks
+- Removes the chunks that longer former data left under the same key
+- On failure, removes all partially written chunks; former data under the same key is lost too, as its first chunks were overwritten
 
 #### Examples
 
@@ -174,7 +177,7 @@ await removeAsync('neverStored'); // Success, no error
 ### Chunking Strategy
 
 1. Data is serialized to JSON using `JSON.stringify()`
-2. The serialized string is split into chunks of 1,000,000 characters
+2. The serialized string is split into chunks of at most 1,000,000 bytes in UTF-8, never in the middle of a character
 3. Each chunk is stored with a numeric suffix: `key0`, `key1`, `key2`, etc.
 4. The total number of chunks is stored under the original key
 
@@ -183,12 +186,12 @@ await removeAsync('neverStored'); // Success, no error
 ```
 storeAsync('myData', largeObject)
   ↓
-JSON.stringify(largeObject) → '{"items":[...]}' (2.5M chars)
+JSON.stringify(largeObject) → '{"items":[...]}' (2.5MB)
   ↓
 Split into chunks:
-  - myData0: 1,000,000 chars
-  - myData1: 1,000,000 chars
-  - myData2: 500,000 chars
+  - myData0: 1,000,000 bytes
+  - myData1: 1,000,000 bytes
+  - myData2: 500,000 bytes
   ↓
 Store chunk count:
   - myData: "3"
@@ -281,15 +284,17 @@ await storeAsync('veryLongKeyNameThatWastesMemory', userData);
 ## Limitations
 
 - **Chunk Size**: Fixed at 1MB per chunk for compatibility across platforms
-- **Synchronous Operations**: Each operation is atomic; concurrent writes to the same key may conflict
+- **Total Size**: Chunks count towards the total size of AsyncStorage, 6MB on Android unless you [increase it](https://react-native-async-storage.github.io/2.0/advanced/IncreaseDbSize/)
+- **Key Names**: `data` uses the entries `data0`, `data1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
+- **Concurrency**: An operation makes several calls to AsyncStorage; do not write to the same key twice at the same time
 - **Memory Usage**: Retrieving very large data loads everything into memory
 
 ## Platform Support
 
 | Platform | Total Storage | Per-Entry Limit | Chunk Size | Notes |
 |----------|---------------|-----------------|------------|-------|
-| **iOS** | ~6MB default | ~6MB | 1MB | Safe within default limits |
-| **Android** | ~6MB default (configurable) | ~2MB (WindowCursor SQLite) | 1MB | ✅ **Below Android's 2MB per-entry limit** |
+| **iOS** | No documented limit | No documented limit | 1MB | |
+| **Android** | ~6MB default (configurable) | ~2MB (WindowCursor SQLite) | 1MB | Below the 2MB per-entry limit |
 
 ### Why 1MB Chunk Size?
 
@@ -299,7 +304,6 @@ The 1MB chunk size is specifically designed to work within Android's **WindowCur
 
 By using 1MB chunks, this library:
 - ✅ Stays safely below Android's 2MB per-entry limit
-- ✅ Allows storing data larger than the 6MB total limit through chunking
 - ✅ Works across iOS and Android without platform-specific code
 
 ## License
