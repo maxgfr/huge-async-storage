@@ -9,7 +9,7 @@ A robust wrapper around [React Native's AsyncStorage](https://react-native-async
 - **Promise-based API**: Modern async/await syntax
 - **Error handling**: Comprehensive error messages for debugging
 - **Idempotent operations**: Safe to call multiple times
-- **Cleanup on failure**: Removes partial data and keeps the former data on storage errors
+- **Safe replacement**: The former data stays readable until the new data is stored whole
 - **Null-safety**: Handles missing or corrupted data gracefully
 
 ## Installation
@@ -27,8 +27,8 @@ AsyncStorage contains native code: React Native links it only when it is a direc
 ```tsx
 import { storeAsync, getAsync, hasAsync, removeAsync } from "huge-async-storage";
 
-// Store large data (automatically chunked)
-await storeAsync('users', { list: Array(1000000).fill({ id: 1, name: 'John' }) });
+// Store large data: 2.3MB of JSON, automatically chunked
+await storeAsync('users', { list: Array(100000).fill({ id: 1, name: 'John' }) });
 
 // Retrieve the data
 if (await hasAsync('users')) {
@@ -60,10 +60,11 @@ Stores data by splitting it into manageable chunks and saving them to AsyncStora
 
 #### Side Effects
 
-- Creates multiple keys in AsyncStorage: `key0`, `key1`, ..., `keyN` for data chunks
+- Creates multiple keys in AsyncStorage: `key0`, `key1`, ..., `keyN` for data chunks, and `key.next0`, `key.next1`... for a moment when it replaces data
 - Stores chunk count under the original `key`
 - Removes the chunks that longer former data left under the same key
-- On failure, for example when the storage is full, removes the new chunks and puts the former data back. If the storage refuses that too, nothing is left under the key
+- On failure, for example when the storage is full, removes the new chunks and keeps the former data
+- Resolves once the data is stored, even if some former chunk could not be removed. The key remembers it: the next `storeAsync` removes it, and `removeAsync` fails as long as it cannot
 
 #### Examples
 
@@ -72,7 +73,7 @@ Stores data by splitting it into manageable chunks and saving them to AsyncStora
 await storeAsync('user', { name: 'Alice', age: 30 });
 
 // Large array (will be chunked automatically)
-const largeData = { items: Array(1000000).fill('data') };
+const largeData = { items: Array(300000).fill('data') }; // 2.1MB of JSON
 await storeAsync('large', largeData);
 
 // Null values are supported
@@ -106,7 +107,7 @@ Retrieves and reconstructs data that was stored using `storeAsync`.
 - `Error` - If key is empty or whitespace-only
 - `Error` - If no data exists for the given key
 - `Error` - If chunk count is invalid or corrupted
-- `Error` - If any chunk is missing (storage corruption)
+- `Error` - If any chunk is missing, or if the last write lost the data (storage corruption)
 - `Error` - If data cannot be parsed as valid JSON
 
 #### Examples
@@ -201,6 +202,18 @@ await removeAsync('neverStored'); // Success, no error
 3. Each chunk is stored with a numeric suffix: `key0`, `key1`, `key2`, etc.
 4. The total number of chunks is stored under the original key
 
+### Replacing Data
+
+1. The new chunks are written next to the former ones, under `key.next0`, `key.next1`...
+2. A single write of the original key switches from the former data to the new one
+3. The new chunks move to `key0`, `key1`..., and the former ones are removed
+
+If the app stops at any moment, `getAsync` returns either the former data or the new one, and the next `storeAsync` or `removeAsync` finishes the cleanup. A value that fits in one chunk before and after is replaced by a single write.
+
+This takes room for both the former and the new data. When the storage refuses, for example to replace 4MB in the 6MB of Android, the former data is kept in memory, removed, and written again on failure. **If the app stops during that, the data is lost**: `getAsync` then throws a storage corruption error.
+
+At rest the layout is the one of every former version of this library, which can read the data, and the other way around. After an interrupted replacement, versions before 1.2.3 read the former data, or fail with `Invalid chunk count` if the switch was done, until this version stores the key again.
+
 ### Example Flow
 
 ```
@@ -231,7 +244,7 @@ AsyncStorage Keys:
 
 ## Error Handling
 
-All functions provide detailed error messages to help diagnose issues:
+All functions provide error messages to help diagnose issues. They name the key, and never show what is stored:
 
 ```typescript
 try {
@@ -250,6 +263,7 @@ try {
 | `No data found for key "x"` | Key doesn't exist | Check if data was stored |
 | `Invalid chunk count for key "x"` | Corrupted metadata, or a value that this library did not write | Store the data again. `removeAsync` refuses such a key |
 | `Storage corruption: chunk N of M missing` | Partial data loss | Store the data again |
+| `Storage corruption: the last write did not finish` | The app stopped, or the storage failed, while there was no room for both the former and the new data | Store the data again |
 | `Failed to parse data for key "x"` | Invalid JSON | Check data integrity |
 
 ## Best Practices
@@ -304,11 +318,11 @@ await storeAsync('veryLongKeyNameThatWastesMemory', userData);
 ## Limitations
 
 - **Chunk Size**: Fixed at 1MB per chunk for compatibility across platforms
-- **Total Size**: Chunks count towards the total size of AsyncStorage, 6MB on Android unless you [increase it](https://react-native-async-storage.github.io/2.0/advanced/IncreaseDbSize/)
-- **Key Names**: `data` uses the entries `data0`, `data1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
+- **Total Size**: Chunks count towards the total size of AsyncStorage, 6MB on Android unless you [increase it](https://react-native-async-storage.github.io/2.0/advanced/IncreaseDbSize/). Replacing data is safest with room for the former and the new data together
+- **Key Names**: `data` uses the entries `data0`, `data1`... and `data.next0`, `data.next1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
 - **Concurrency**: Operations on the same key run one after the other, in the order of the calls, within one JavaScript runtime. A headless task or a second copy of this library does not wait for the others
-- **Memory Usage**: Retrieving very large data loads everything into memory, and so does replacing it
-- **App killed while saving**: Replacing data of more than one chunk (1MB) takes several writes. If the app stops between them, the entry mixes old and new chunks: `getAsync` then usually fails to parse it, so keep a way to rebuild the data
+- **Memory Usage**: Retrieving very large data loads everything into memory, and so does storing it
+- **App killed while saving**: Replaced data survives it, except when the storage is [too full for both](#replacing-data). If the app stops during the first save of a key, the chunks already written stay until data is stored under that key again
 
 ## Platform Support
 
@@ -329,4 +343,4 @@ By using 1MB chunks, this library:
 
 ## License
 
-MIT
+[MIT](LICENSE)

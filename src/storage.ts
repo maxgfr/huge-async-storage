@@ -62,56 +62,85 @@ function inTurn<T>(key: string, operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** Number of chunks that the key already has, 0 when unknown. */
-async function getStoredChunkCount(key: string): Promise<number> {
-  const count = parseInt((await AsyncStorage.getItem(key)) ?? '', 10);
-  return count > 0 ? count : 0;
+/**
+ * What the main entry of a key says. At rest it is only the number of chunks,
+ * as in every version of this library. While data is being replaced:
+ * - `3/5`: 3 chunks can be read, and something may be left up to the 5th one.
+ *   Former versions read the 3 chunks too: `parseInt` stops at the slash.
+ * - `0/5`: nothing can be read, and something may be left up to the 5th chunk.
+ * - `next 2 4/5`: 4 chunks can be read, the first 2 of them from the staging
+ *   keys as long as these exist. Former versions refuse to read it.
+ */
+interface Entry {
+  count: number;
+  leftover: number;
+  staged: number;
 }
 
-/** Removes entries one by one, whatever fails on the way. */
-async function removeQuietly(keys: string[]): Promise<void> {
-  for (const key of keys) {
-    try {
-      await AsyncStorage.removeItem(key);
-    } catch {
-      // Ignore cleanup errors
+/** Null when this library did not write the text. */
+function parseEntry(text: string | null): Entry | null {
+  const match = /^(?:next (\d{1,6}) )?(\d{1,6})(?:\/(\d{1,6}))?$/.exec(
+    text ?? '',
+  );
+  return (
+    match && {
+      count: Number(match[2]),
+      leftover: Number(match[3] ?? 0),
+      staged: Number(match[1] ?? 0),
     }
-  }
+  );
 }
 
-/** Reads an entry, null when it is missing or unreadable. */
-async function readQuietly(key: string): Promise<string | null> {
-  try {
-    return await AsyncStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
+const chunkKey = (key: string, index: number) => `${key}${index}`;
+/** Where a chunk waits as long as the former data uses its own key. */
+const stagingKey = (key: string, index: number) => `${key}.next${index}`;
 
-/** Writes former chunks again, from the first one. Tells whether all could be. */
-async function putBack(
+/**
+ * Removes the chunks from one index to another, excluded, and the first staged
+ * ones. Goes on when one cannot be removed, and fails at the end.
+ */
+async function removeEntries(
   key: string,
-  chunks: (string | null)[],
-): Promise<boolean> {
-  try {
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      if (chunk === null) {
-        return false;
-      }
-      await AsyncStorage.setItem(`${key}${i}`, chunk);
+  from: number,
+  to: number,
+  staged: number,
+): Promise<void> {
+  const failures: unknown[] = [];
+  const remove = async (name: string) => {
+    try {
+      await AsyncStorage.removeItem(name);
+    } catch (error) {
+      failures.push(error);
     }
-    return true;
-  } catch {
-    return false;
+  };
+
+  for (let i = from; i < to; i++) {
+    await remove(chunkKey(key, i));
+  }
+  for (let i = 0; i < staged; i++) {
+    await remove(stagingKey(key, i));
+  }
+  if (failures.length > 0) {
+    throw failures[0];
   }
 }
 
-/** Storage keys of the chunks from one index to another, excluded. */
-function chunkKeys(key: string, from: number, to: number): string[] {
-  return Array.from({length: Math.max(0, to - from)}, (_, i) => {
-    return `${key}${from + i}`;
-  });
+/**
+ * Removes what is left of other data. When that fails, the main entry still
+ * tells how far to look, for the next store or removal.
+ */
+async function tidy(
+  key: string,
+  count: number,
+  leftover: number,
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(key, `${count}/${leftover}`);
+    await removeEntries(key, count, leftover, leftover);
+    await AsyncStorage.setItem(key, String(count));
+  } catch {
+    // The data itself is readable: this is not a reason to fail
+  }
 }
 
 /**
@@ -127,14 +156,14 @@ function validateKey(key: string): void {
 /**
  * Stores large data by splitting it into chunks, in place of any former data.
  * If the storage fails midway, for example because it is full, the former data
- * is put back. Nothing is left under the key when there was none, or when the
- * storage refuses that too.
+ * stays. Nothing is left under the key when there was none, or when the storage
+ * is too full to keep both and then refuses to take the former one back.
  * @param key - The storage key to use.
  * @param data - The data to store (will be JSON serialized).
  * @throws {Error} If key is invalid, data cannot be serialized, or storage fails.
  *
  * @example
- * await storeAsync('user', { name: 'John', items: Array(1000000).fill('data') });
+ * await storeAsync('user', { name: 'John', items: Array(300000).fill('data') });
  */
 export async function storeAsync<T>(key: string, data: T): Promise<void> {
   validateKey(key);
@@ -152,35 +181,199 @@ export async function storeAsync<T>(key: string, data: T): Promise<void> {
 }
 
 async function writeChunks(key: string, chunks: string[]): Promise<void> {
-  const formerCount = await getStoredChunkCount(key);
+  const former = parseEntry(await AsyncStorage.getItem(key));
 
-  // Track written chunks and what they replace, to undo them on failure
-  let writtenChunks = 0;
-  const replaced: (string | null)[] = [];
+  if (!former || former.count === 0) {
+    return writeFirst(key, chunks, former?.leftover ?? 0);
+  }
+
+  if (former.count === 1 && former.staged === 0 && chunks.length === 1) {
+    // A single write replaces the data, and the count is already right
+    await AsyncStorage.setItem(
+      key,
+      former.leftover > 0 ? `1/${former.leftover}` : '1',
+    );
+    await AsyncStorage.setItem(chunkKey(key, 0), chunks[0]);
+    if (former.leftover > 0) {
+      await tidy(key, 1, former.leftover);
+    }
+    return;
+  }
 
   try {
+    await replace(key, former, chunks);
+  } catch (error) {
+    // Most likely there is no room for the former and the new data together
+    if (!(await replaceInPlace(key, chunks))) {
+      throw error;
+    }
+  }
+}
+
+/** Writes data under a key that has none to read. */
+async function writeFirst(
+  key: string,
+  chunks: string[],
+  leftover: number,
+): Promise<void> {
+  const extent = leftover > 0 ? Math.max(leftover, chunks.length) : 0;
+  let written = 0;
+
+  try {
+    if (extent > 0) {
+      await AsyncStorage.setItem(key, `0/${extent}`);
+    }
     // Store chunks sequentially to ensure order and prevent race conditions
-    for (let i = 0; i < chunks.length; i++) {
-      if (i < formerCount) {
-        replaced.push(await readQuietly(`${key}${i}`));
-      }
-      await AsyncStorage.setItem(`${key}${i}`, chunks[i]);
-      writtenChunks++;
+    for (; written < chunks.length; written++) {
+      await AsyncStorage.setItem(chunkKey(key, written), chunks[written]);
     }
     // Store the chunk count as the last operation
-    await AsyncStorage.setItem(key, String(chunks.length));
+    await AsyncStorage.setItem(
+      key,
+      extent > 0 ? `${chunks.length}/${extent}` : String(chunks.length),
+    );
   } catch (error) {
-    // First the chunks that replace nothing: it makes room for the former ones
-    await removeQuietly(chunkKeys(key, formerCount, writtenChunks));
-    const restored = await putBack(key, replaced.slice(0, writtenChunks));
-    if (!restored || (formerCount === 0 && writtenChunks > 0)) {
-      await removeQuietly([...chunkKeys(key, 0, formerCount), key]);
-    }
+    await undoFirst(key, Math.max(written, extent), extent);
     throw error;
   }
 
-  // Chunks of longer former data would otherwise stay in the storage forever
-  await removeQuietly(chunkKeys(key, chunks.length, formerCount));
+  if (extent > 0) {
+    await tidy(key, chunks.length, extent);
+  }
+}
+
+async function undoFirst(
+  key: string,
+  written: number,
+  extent: number,
+): Promise<void> {
+  try {
+    await removeEntries(key, 0, written, extent);
+    if (extent > 0) {
+      await AsyncStorage.removeItem(key);
+    }
+  } catch {
+    try {
+      // Remember what is left, so that removeAsync finds it
+      await AsyncStorage.setItem(key, `0/${written}`);
+    } catch {
+      // Nothing more can be done
+    }
+  }
+}
+
+/**
+ * Writes the new data next to the former one, then switches to it with a single
+ * write of the main entry. At every moment, one of the two can be read whole.
+ * Fails only with the former data in place.
+ */
+async function replace(
+  key: string,
+  former: Entry,
+  chunks: string[],
+): Promise<void> {
+  if (former.staged > 0) {
+    // The app stopped right after the last switch: finish that move first
+    for (let i = 0; i < former.staged; i++) {
+      const chunk = await AsyncStorage.getItem(stagingKey(key, i));
+      if (chunk !== null) {
+        await AsyncStorage.setItem(chunkKey(key, i), chunk);
+        await AsyncStorage.removeItem(stagingKey(key, i));
+      }
+    }
+  }
+
+  // The chunks after the last former one are in nobody's way: no need to stage
+  const staged = Math.min(former.count, chunks.length);
+  const leftover = Math.max(former.count, former.leftover, chunks.length);
+  await AsyncStorage.setItem(key, `${former.count}/${leftover}`);
+
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      const name = i < staged ? stagingKey(key, i) : chunkKey(key, i);
+      await AsyncStorage.setItem(name, chunks[i]);
+    }
+    await AsyncStorage.setItem(
+      key,
+      `next ${staged} ${chunks.length}/${leftover}`,
+    );
+  } catch (error) {
+    await tidy(key, former.count, leftover);
+    throw error;
+  }
+
+  // The new data is stored. What follows gives it the usual layout again
+  let overwritten = false;
+
+  try {
+    for (let i = 0; i < staged; i++) {
+      await AsyncStorage.setItem(chunkKey(key, i), chunks[i]);
+      overwritten = true;
+      await AsyncStorage.removeItem(stagingKey(key, i));
+    }
+  } catch (error) {
+    if (overwritten) {
+      return;
+    }
+    try {
+      // No room for the move, and the former chunks are whole: back to them
+      await AsyncStorage.setItem(key, `${former.count}/${leftover}`);
+    } catch {
+      return;
+    }
+    await tidy(key, former.count, leftover);
+    throw error;
+  }
+
+  await tidy(key, chunks.length, leftover);
+}
+
+/**
+ * Removes the former data to make room for the new one, and puts it back from
+ * memory on failure. Only if the app stops meanwhile, or if the storage refuses
+ * that too, is the data lost: the main entry then says so.
+ * @returns Whether the new data is stored.
+ */
+async function replaceInPlace(key: string, chunks: string[]): Promise<boolean> {
+  let backup: string[];
+  let leftover: number;
+
+  try {
+    const former = parseEntry(await AsyncStorage.getItem(key));
+    if (!former || former.count === 0) {
+      return false;
+    }
+    backup = await readChunks(key, former);
+    leftover = Math.max(former.count, former.leftover, chunks.length);
+    await AsyncStorage.setItem(key, `0/${leftover}`);
+  } catch {
+    return false;
+  }
+
+  const rewrite = async (parts: string[]) => {
+    await removeEntries(key, 0, leftover, leftover);
+    for (let i = 0; i < parts.length; i++) {
+      await AsyncStorage.setItem(chunkKey(key, i), parts[i]);
+    }
+    await AsyncStorage.setItem(key, String(parts.length));
+  };
+
+  try {
+    await rewrite(chunks);
+    return true;
+  } catch {
+    try {
+      await rewrite(backup);
+    } catch {
+      try {
+        await removeEntries(key, 0, leftover, leftover);
+        await AsyncStorage.removeItem(key);
+      } catch {
+        // The main entry still tells what to remove
+      }
+    }
+    return false;
+  }
 }
 
 /**
@@ -195,39 +388,32 @@ async function writeChunks(key: string, chunks: string[]): Promise<void> {
 export async function getAsync<T>(key: string): Promise<T> {
   validateKey(key);
 
-  return inTurn(key, () => readChunks<T>(key));
+  return inTurn(key, () => readData<T>(key));
 }
 
-async function readChunks<T>(key: string): Promise<T> {
-  const numberOfParts = await AsyncStorage.getItem(key);
+async function readData<T>(key: string): Promise<T> {
+  const text = await AsyncStorage.getItem(key);
 
-  if (numberOfParts === null) {
+  if (text === null) {
     throw new Error(`No data found for key "${key}"`);
   }
 
-  const count = parseInt(numberOfParts, 10);
+  const entry = parseEntry(text);
 
-  if (isNaN(count) || count < 0) {
-    throw new Error(`Invalid chunk count for key "${key}": ${numberOfParts}`);
+  // The messages never show what is stored: they often end up in logs
+  if (!entry) {
+    throw new Error(`Invalid chunk count for key "${key}"`);
   }
 
-  if (count === 0) {
-    throw new Error(`No data found for key "${key}" (zero chunks)`);
+  if (entry.count === 0) {
+    throw new Error(
+      entry.leftover > 0
+        ? `Storage corruption: the last write did not finish for key "${key}"`
+        : `No data found for key "${key}" (zero chunks)`,
+    );
   }
 
-  // Collect chunks into an array for better performance
-  const chunks: string[] = [];
-
-  for (let i = 0; i < count; i++) {
-    const part = await AsyncStorage.getItem(`${key}${i}`);
-    if (part === null) {
-      throw new Error(
-        `Storage corruption: chunk ${i} of ${count} missing for key "${key}"`,
-      );
-    }
-    chunks.push(part);
-  }
-
+  const chunks = await readChunks(key, entry);
   const serialized = chunks.join('');
 
   if (serialized.length === 0) {
@@ -236,13 +422,30 @@ async function readChunks<T>(key: string): Promise<T> {
 
   try {
     return JSON.parse(serialized) as T;
-  } catch (error) {
-    throw new Error(
-      `Failed to parse data for key "${key}": ${
-        error instanceof Error ? error.message : 'Unknown error'
-      }`,
-    );
+  } catch {
+    // The message of JSON.parse quotes the text
+    throw new Error(`Failed to parse data for key "${key}": invalid JSON`);
   }
+}
+
+async function readChunks(key: string, entry: Entry): Promise<string[]> {
+  // Collect chunks into an array for better performance
+  const chunks: string[] = [];
+
+  for (let i = 0; i < entry.count; i++) {
+    const part =
+      (i < entry.staged
+        ? await AsyncStorage.getItem(stagingKey(key, i))
+        : null) ?? (await AsyncStorage.getItem(chunkKey(key, i)));
+    if (part === null) {
+      throw new Error(
+        `Storage corruption: chunk ${i} of ${entry.count} missing for key "${key}"`,
+      );
+    }
+    chunks.push(part);
+  }
+
+  return chunks;
 }
 
 /**
@@ -257,7 +460,8 @@ async function readChunks<T>(key: string): Promise<T> {
 export async function hasAsync(key: string): Promise<boolean> {
   validateKey(key);
 
-  return (await inTurn(key, () => getStoredChunkCount(key))) > 0;
+  const text = await inTurn(key, () => AsyncStorage.getItem(key));
+  return (parseEntry(text)?.count ?? 0) > 0;
 }
 
 /**
@@ -276,22 +480,21 @@ export async function removeAsync(key: string): Promise<void> {
 }
 
 async function removeChunks(key: string): Promise<void> {
-  const numberOfParts = await AsyncStorage.getItem(key);
+  const text = await AsyncStorage.getItem(key);
 
   // If key doesn't exist, we're already done (idempotent)
-  if (numberOfParts !== null) {
-    const count = parseInt(numberOfParts, 10);
-
-    if (isNaN(count) || count < 0) {
-      throw new Error(`Invalid chunk count for key "${key}": ${numberOfParts}`);
-    }
-
-    // Remove all chunks
-    for (let i = 0; i < count; i++) {
-      await AsyncStorage.removeItem(`${key}${i}`);
-    }
-    // Remove the metadata key
-    await AsyncStorage.removeItem(key);
+  if (text === null) {
+    return;
   }
-  // If key doesn't exist, silently succeed (desired end state achieved)
+
+  const entry = parseEntry(text);
+
+  if (!entry) {
+    throw new Error(`Invalid chunk count for key "${key}"`);
+  }
+
+  const {count, leftover} = entry;
+  await removeEntries(key, 0, Math.max(count, leftover), leftover);
+  // Remove the metadata key last: without it, nothing tells what to remove
+  await AsyncStorage.removeItem(key);
 }

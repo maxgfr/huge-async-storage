@@ -29,6 +29,8 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {storeAsync, getAsync, hasAsync, removeAsync} from './storage';
 
 describe('storeAsync', () => {
@@ -49,15 +51,23 @@ describe('storeAsync', () => {
     });
 
     it('should store data larger than chunk size', async () => {
-      const largeData = {items: Array(100_000).fill('x')}; // 100k items = large JSON
+      const largeData = {items: Array(600_000).fill('x')}; // 2,400,011 bytes
       mockSetItem.mockResolvedValue(undefined);
 
       await storeAsync('large', largeData);
 
-      // The JSON serialization of 100k items creates a large string that will be split
-      // Verify it was stored (exact chunk count depends on JSON size)
-      expect(mockSetItem).toHaveBeenCalledWith('large', expect.any(String));
-      expect(mockSetItem).toHaveBeenCalled();
+      expect(mockSetItem.mock.calls.map(([key]) => key)).toEqual([
+        'large0',
+        'large1',
+        'large2',
+        'large',
+      ]);
+      expect(mockSetItem).toHaveBeenLastCalledWith('large', '3');
+      const chunks = mockSetItem.mock.calls.slice(0, 3).map(([, text]) => text);
+      expect(chunks.map(chunk => chunk.length)).toEqual([
+        1_000_000, 1_000_000, 400_011,
+      ]);
+      expect(chunks.join('')).toBe(JSON.stringify(largeData));
     });
 
     it('should store an empty array', async () => {
@@ -739,25 +749,39 @@ describe('with a working storage', () => {
   });
 
   it('should replace former data that cannot be read any more', async () => {
-    await storeAsync('key', 'former');
-    mockGetItem
-      .mockResolvedValueOnce('1')
-      .mockRejectedValueOnce(new Error('Row too big'));
-    await storeAsync('key', 'new');
-    expect(await getAsync('key')).toBe('new');
+    for (const next of ['new', 'y'.repeat(1_500_000)]) {
+      await storeAsync('key', 'x'.repeat(next.length));
+      const former = store.get('key0');
+      mockGetItem.mockImplementation(async key => {
+        if (key === 'key0' && store.get(key) === former) {
+          throw new Error('Row too big');
+        }
+        return store.get(key) ?? null;
+      });
+      await expect(getAsync('key')).rejects.toThrow('Row too big');
+      await storeAsync('key', next);
+      expect(await getAsync('key')).toBe(next);
+    }
   });
 
   it('should leave nothing behind when the former data cannot be put back', async () => {
     await storeAsync('key', 'x'.repeat(2_500_000));
-    mockSetItem
-      .mockImplementationOnce(async (key, value) => {
-        store.set(key, value);
-      })
-      .mockRejectedValue(new Error('Storage broken'));
+    // No room for both, and the storage breaks once the former data is removed
+    limitStorage(3_000_000);
+    const write = mockSetItem.getMockImplementation()!;
+    let broken = false;
+    mockSetItem.mockImplementation(async (key, value) => {
+      if (broken) {
+        throw new Error('Storage broken');
+      }
+      await write(key, value);
+      broken = !store.has('key1') && key === 'key0';
+    });
 
     await expect(storeAsync('key', 'y'.repeat(2_500_000))).rejects.toThrow(
-      'Storage broken',
+      'Storage full',
     );
+    expect(broken).toBe(true);
     expect(store.size).toBe(0);
     await expect(getAsync('key')).rejects.toThrow('No data found');
   });
@@ -808,5 +832,261 @@ describe('with a working storage', () => {
     await expect(storeAsync('key', undefined)).rejects.toThrow(
       'Cannot store empty data for key "key"',
     );
+  });
+
+  it('should keep the former data when it fits only without the new one', async () => {
+    const bytes = (text: string) => Buffer.byteLength(text);
+    mockSetItem.mockImplementation(async (key, value) => {
+      const others = [...store].filter(([name]) => name !== key);
+      const used = others.reduce((sum, [, text]) => sum + bytes(text), 0);
+      if (used + bytes(value) > 2_000_000) {
+        throw new Error('Storage full');
+      }
+      store.set(key, value);
+    });
+    const former = 'a'.repeat(1_100_000);
+    await storeAsync('key', former);
+    const next = 'b'.repeat(999_998) + '😀' + 'b'.repeat(1_100_000);
+
+    await expect(storeAsync('key', next)).rejects.toThrow('Storage full');
+    expect(await getAsync('key')).toBe(former);
+    expect([...store.keys()].sort()).toEqual(['key', 'key0', 'key1']);
+  });
+
+  it('should replace data that leaves no room for a second copy', async () => {
+    await storeAsync('key', 'x'.repeat(4_000_000));
+    limitStorage(6_000_000);
+    const next = 'y'.repeat(5_000_000);
+    await storeAsync('key', next);
+    expect(await getAsync('key')).toBe(next);
+    expect([...store.keys()].sort()).toEqual([
+      'key',
+      'key0',
+      'key1',
+      'key2',
+      'key3',
+      'key4',
+      'key5',
+    ]);
+
+    // One small chunk before, and room for the new data but not for its move
+    store.clear();
+    await storeAsync('key', 'small');
+    limitStorage(2_600_000);
+    await storeAsync('key', 'z'.repeat(2_500_000));
+    expect(await getAsync('key')).toBe('z'.repeat(2_500_000));
+    expect(store.get('key')).toBe('3');
+    expect(store.size).toBe(4);
+  });
+
+  it('should not touch the former data when it cannot be read for a backup', async () => {
+    await storeAsync('key', 'original');
+    limitStorage(1_100_000);
+    let failures = 1;
+    mockGetItem.mockImplementation(async key => {
+      if (key === 'key0' && failures-- > 0) {
+        throw new Error('Database locked');
+      }
+      return store.get(key) ?? null;
+    });
+
+    await expect(storeAsync('key', 'y'.repeat(1_500_000))).rejects.toThrow(
+      'Storage full',
+    );
+    expect(failures).toBe(0);
+    expect(await getAsync('key')).toBe('original');
+    expect([...store]).toEqual([
+      ['key0', '"original"'],
+      ['key', '1'],
+    ]);
+  });
+
+  it('should not lose track of a chunk that could not be removed', async () => {
+    const secret = 'A'.repeat(1_000_000) + 'private tail';
+    const remove = mockRemoveItem.getMockImplementation()!;
+    const failFor = (name: string, times: number) =>
+      mockRemoveItem.mockImplementation(async key => {
+        if (key === name && times-- > 0) {
+          throw new Error('Database locked');
+        }
+        return remove(key);
+      });
+
+    // The next store removes it
+    await storeAsync('key', secret);
+    failFor('key1', 1);
+    await storeAsync('key', 'short');
+    expect(await getAsync('key')).toBe('short');
+    expect(store.get('key1')).toContain('private tail');
+    await storeAsync('key', 'other');
+    expect([...store.keys()].sort()).toEqual(['key', 'key0']);
+
+    // removeAsync removes it too, and fails as long as it cannot
+    await storeAsync('key', secret);
+    failFor('key1', 2);
+    await storeAsync('key', 'short');
+    await expect(removeAsync('key')).rejects.toThrow('Database locked');
+    await removeAsync('key');
+    expect(store.size).toBe(0);
+
+    // The same when the first store fails, then its cleanup
+    failFor('key0', 1);
+    mockSetItem
+      .mockImplementationOnce(async (key, value) => {
+        store.set(key, value);
+      })
+      .mockRejectedValueOnce(new Error('Storage full'));
+    await expect(storeAsync('key', secret)).rejects.toThrow('Storage full');
+    expect(await hasAsync('key')).toBe(false);
+    await expect(getAsync('key')).rejects.toThrow('did not finish');
+    await removeAsync('key');
+    expect(store.size).toBe(0);
+  });
+
+  it.each(['2foo', '1700000000000', '1.5', ' 2', '1/2/3', 'next 1', '[1,2]'])(
+    'should not take %j for a chunk count',
+    async text => {
+      store.set('key', text).set('key0', '1').set('key1', '2');
+      const entries = new Map(store);
+
+      expect(await hasAsync('key')).toBe(false);
+      await expect(getAsync('key')).rejects.toThrow('Invalid chunk count');
+      await expect(removeAsync('key')).rejects.toThrow('Invalid chunk count');
+      expect(store).toEqual(entries);
+
+      await storeAsync('key', 'new');
+      expect(await getAsync('key')).toBe('new');
+      expect(store.get('key')).toBe('1');
+    },
+  );
+
+  it('should not show what is stored in its errors', async () => {
+    const messages: string[] = [];
+    const note = (error: Error) => messages.push(error.message);
+
+    store.set('key', 'PRIVATE_SAMPLE');
+    await getAsync('key').catch(note);
+    await removeAsync('key').catch(note);
+    store.set('key', '1');
+    for (const text of ['PRIVATE_SAMPLE', '{"a":PRIVATE_SAMPLE}', '"PRIVATE']) {
+      store.set('key0', text);
+      await getAsync('key').catch(note);
+    }
+
+    expect(messages).toEqual([
+      'Invalid chunk count for key "key"',
+      'Invalid chunk count for key "key"',
+      'Failed to parse data for key "key": invalid JSON',
+      'Failed to parse data for key "key": invalid JSON',
+      'Failed to parse data for key "key": invalid JSON',
+    ]);
+  });
+
+  /** How the versions before 1.2.3 read a key. */
+  async function readAsBefore(key: string): Promise<string> {
+    const count = parseInt(store.get(key) ?? '', 10);
+    if (!(count > 0)) {
+      throw new Error('No data');
+    }
+    const chunks = Array.from({length: count}, (_, i) => {
+      return store.get(`${key}${i}`) ?? 'missing';
+    });
+    return JSON.parse(chunks.join(''));
+  }
+
+  const sizes = {short: 5, two: 1_500_000, three: 2_500_000};
+  type Size = keyof typeof sizes;
+  const replacements = (Object.keys(sizes) as Size[]).flatMap(from =>
+    (Object.keys(sizes) as Size[]).map(to => [from, to] as const),
+  );
+
+  describe.each(['one failure', 'an outage', 'the app killed'])(
+    'with %s at any moment',
+    trouble => {
+      it.each(replacements)(
+        'should never mix the former and the new data (%s, then %s)',
+        async (from, to) => {
+          const former = 'a'.repeat(sizes[from]);
+          const next = 'b'.repeat(sizes[to]);
+          const implementations = [
+            mockGetItem,
+            mockSetItem,
+            mockRemoveItem,
+          ].map(
+            mock => mock.getMockImplementation() as (...args: any[]) => any,
+          );
+          let calls = 0;
+          let failAt = Infinity;
+          const guard = async () => {
+            const call = calls++;
+            if (trouble === 'one failure' ? call === failAt : call >= failAt) {
+              throw new Error('Storage unavailable');
+            }
+          };
+          const [get, set, remove] = implementations;
+          mockGetItem.mockImplementation(key => guard().then(() => get(key)));
+          mockSetItem.mockImplementation((key, value) =>
+            guard().then(() => set(key, value)),
+          );
+          mockRemoveItem.mockImplementation(key =>
+            guard().then(() => remove(key)),
+          );
+
+          for (let moment = 0; ; moment++) {
+            store.clear();
+            failAt = Infinity;
+            await storeAsync('key', former);
+            calls = 0;
+            failAt = moment;
+            const stored = await storeAsync('key', next).then(
+              () => true,
+              () => false,
+            );
+            const finished = calls <= moment;
+            failAt = Infinity;
+
+            // Room for both: one of the two is there, whole
+            const read = await getAsync('key');
+            expect(read === former || read === next).toBe(true);
+            // A dead app never gets an answer
+            if (trouble !== 'the app killed') {
+              expect(read === next).toBe(stored);
+            }
+            // A former version of the library sees the same data, or an error
+            const before = await readAsBefore('key').catch(() => read);
+            expect(before === read).toBe(true);
+
+            // The next operation leaves the usual layout, and nothing else
+            if (moment % 2 === 0) {
+              await storeAsync('key', next);
+              expect(await readAsBefore('key')).toBe(next);
+              const count = Number(store.get('key'));
+              expect(store.size).toBe(count + 1);
+            }
+            await removeAsync('key');
+            expect(store.size).toBe(0);
+
+            if (finished) {
+              expect(moment).toBeGreaterThan(2);
+              break;
+            }
+          }
+        },
+      );
+    },
+  );
+
+  it('should give README examples that Android stores by default', () => {
+    const files = ['README.md', 'src/storage.ts'];
+    const examples = files.flatMap(file => [
+      ...readFileSync(file, 'utf8').matchAll(/Array\((\d+)\)\.fill\((.+?)\)/g),
+    ]);
+    expect(examples.length).toBeGreaterThanOrEqual(3);
+    for (const [code] of examples) {
+      const {length} = JSON.stringify(runInNewContext(code));
+      // More than one chunk, and room to replace it: 6MB in all
+      expect(length).toBeGreaterThan(1_000_000);
+      expect(length).toBeLessThan(3_000_000);
+    }
   });
 });
