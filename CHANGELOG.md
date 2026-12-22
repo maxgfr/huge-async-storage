@@ -1,28 +1,28 @@
-## [1.2.2](https://github.com/[secure]/huge-[secure]/compare/v1.2.1...v1.2.2) (2026-12-22)
+## [1.2.2](https://github.com/maxgfr/huge-async-storage/compare/v1.2.1...v1.2.2) (2026-12-22)
 
 
 ### Bug Fixes
 
-* keep the former data when replacing it fails ([2daa3ce](https://github.com/[secure]/huge-[secure]/commit/2daa3cee98f5918c924d9239d43cda4915288e4e))
+* keep the former data when replacing it fails ([2daa3ce](https://github.com/maxgfr/huge-async-storage/commit/2daa3cee98f5918c924d9239d43cda4915288e4e))
 
-## [1.2.1](https://github.com/[secure]/huge-[secure]/compare/v1.2.0...v1.2.1) (2026-12-22)
-
-
-### Bug Fixes
-
-* run operations on the same key one after the other ([7502c2f](https://github.com/[secure]/huge-[secure]/commit/7502c2f373b42399bf3e6757f44f0957a344b6e6))
-
-# [1.2.0](https://github.com/[secure]/huge-[secure]/compare/v1.1.1...v1.2.0) (2026-12-22)
+## [1.2.1](https://github.com/maxgfr/huge-async-storage/compare/v1.2.0...v1.2.1) (2026-12-22)
 
 
 ### Bug Fixes
 
-* store every character and clean up former chunks ([2f1a1e5](https://github.com/[secure]/huge-[secure]/commit/2f1a1e59c16d3a7731d646e1520f5e9b6347652d))
+* run operations on the same key one after the other ([7502c2f](https://github.com/maxgfr/huge-async-storage/commit/7502c2f373b42399bf3e6757f44f0957a344b6e6))
+
+# [1.2.0](https://github.com/maxgfr/huge-async-storage/compare/v1.1.1...v1.2.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* store every character and clean up former chunks ([2f1a1e5](https://github.com/maxgfr/huge-async-storage/commit/2f1a1e59c16d3a7731d646e1520f5e9b6347652d))
 
 
 ### Features
 
-* add hasAsync ([742d7d8](https://github.com/[secure]/huge-[secure]/commit/742d7d8d1ab1b1ce270175ac87ce1b252ae1a800))
+* add hasAsync ([742d7d8](https://github.com/maxgfr/huge-async-storage/commit/742d7d8d1ab1b1ce270175ac87ce1b252ae1a800))
 
 ## [1.0.17](https://github.com/maxgfr/huge-async-storage/compare/v1.0.16...v1.0.17) (2024-07-12)
 
