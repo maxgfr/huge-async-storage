@@ -29,7 +29,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
-import {storeAsync, getAsync, removeAsync} from './storage';
+import {storeAsync, getAsync, hasAsync, removeAsync} from './storage';
 
 describe('storeAsync', () => {
   beforeEach(() => {
@@ -722,6 +722,17 @@ describe('with a working storage', () => {
     mockSetItem.mockRejectedValueOnce(new Error('Storage full'));
     await expect(storeAsync('key', 'new')).rejects.toThrow('Storage full');
     expect(await getAsync('key')).toBe('former');
+  });
+
+  it('should tell whether a key has data, without reading it', async () => {
+    expect(await hasAsync('key')).toBe(false);
+    await storeAsync('key', null);
+    mockGetItem.mockClear();
+    expect(await hasAsync('key')).toBe(true);
+    expect(mockGetItem.mock.calls).toEqual([['key']]);
+    await removeAsync('key');
+    expect(await hasAsync('key')).toBe(false);
+    await expect(hasAsync(' ')).rejects.toThrow('Storage key cannot be empty');
   });
 
   it('should explain why undefined cannot be stored', async () => {

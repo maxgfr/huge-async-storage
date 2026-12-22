@@ -25,13 +25,15 @@ AsyncStorage contains native code: React Native links it only when it is a direc
 ## Quick Start
 
 ```tsx
-import { storeAsync, getAsync, removeAsync } from "huge-async-storage";
+import { storeAsync, getAsync, hasAsync, removeAsync } from "huge-async-storage";
 
 // Store large data (automatically chunked)
 await storeAsync('users', { list: Array(1000000).fill({ id: 1, name: 'John' }) });
 
 // Retrieve the data
-const users = await getAsync('users');
+if (await hasAsync('users')) {
+  const users = await getAsync('users');
+}
 
 // Remove the data
 await removeAsync('users');
@@ -126,6 +128,24 @@ const settings = await getAsync<{ theme: 'light' | 'dark' }>('settings');
 // Array types
 const items = await getAsync<number[]>('numbers');
 items.map(n => n * 2); // Type-safe operations
+```
+
+---
+
+### `hasAsync(key: string): Promise<boolean>`
+
+Tells whether data is stored under a key, without reading the data itself. `getAsync` throws when there is none.
+
+#### Throws
+
+- `Error` - If key is empty or whitespace-only
+
+#### Examples
+
+```typescript
+const settings = (await hasAsync('settings'))
+  ? await getAsync<{ theme: string }>('settings')
+  : { theme: 'light' };
 ```
 
 ---

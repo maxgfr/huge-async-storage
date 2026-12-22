@@ -182,6 +182,21 @@ export async function getAsync<T>(key: string): Promise<T> {
 }
 
 /**
+ * Tells whether data is stored under a key, without reading it.
+ * @param key - The storage key to look for.
+ * @returns Whether {@link getAsync} has something to read.
+ * @throws {Error} If key is invalid.
+ *
+ * @example
+ * const user = (await hasAsync('user')) ? await getAsync('user') : null;
+ */
+export async function hasAsync(key: string): Promise<boolean> {
+  validateKey(key);
+
+  return (await getStoredChunkCount(key)) > 0;
+}
+
+/**
  * Removes data that was stored using {@link storeAsync}.
  * If the key doesn't exist, the function succeeds (idempotent operation).
  * @param key - The storage key to remove.
