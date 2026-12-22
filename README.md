@@ -306,7 +306,7 @@ await storeAsync('veryLongKeyNameThatWastesMemory', userData);
 - **Chunk Size**: Fixed at 1MB per chunk for compatibility across platforms
 - **Total Size**: Chunks count towards the total size of AsyncStorage, 6MB on Android unless you [increase it](https://react-native-async-storage.github.io/2.0/advanced/IncreaseDbSize/)
 - **Key Names**: `data` uses the entries `data0`, `data1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
-- **Concurrency**: An operation makes several calls to AsyncStorage; do not write to the same key twice at the same time
+- **Concurrency**: Operations on the same key run one after the other, in the order of the calls, within one JavaScript runtime. A headless task or a second copy of this library does not wait for the others
 - **Memory Usage**: Retrieving very large data loads everything into memory
 
 ## Platform Support

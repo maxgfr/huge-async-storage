@@ -735,6 +735,30 @@ describe('with a working storage', () => {
     await expect(hasAsync(' ')).rejects.toThrow('Storage key cannot be empty');
   });
 
+  it('should run operations on the same key one after the other', async () => {
+    const long = 'x'.repeat(2_500_000);
+    const draft = {text: 'short'};
+    // As a screen that saves at every change does, without waiting
+    const first = storeAsync('key', long);
+    const second = storeAsync('key', draft);
+    draft.text = 'changed after the call';
+    const read = getAsync('key');
+    const other = hasAsync('other');
+    await Promise.all([first, second]);
+    expect(await read).toEqual({text: 'short'});
+    expect(await other).toBe(false);
+    expect([...store.keys()]).toEqual(['key0', 'key']);
+  });
+
+  it('should go on after an operation that failed', async () => {
+    mockSetItem.mockRejectedValueOnce(new Error('Storage full'));
+    const failed = storeAsync('key', 'first');
+    const stored = storeAsync('key', 'second');
+    await expect(failed).rejects.toThrow('Storage full');
+    await stored;
+    expect(await getAsync('key')).toBe('second');
+  });
+
   it('should explain why undefined cannot be stored', async () => {
     await expect(storeAsync('key', undefined)).rejects.toThrow(
       'Cannot store empty data for key "key"',

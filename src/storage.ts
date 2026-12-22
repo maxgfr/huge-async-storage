@@ -40,6 +40,28 @@ function splitIntoChunks(text: string): string[] {
   return chunks;
 }
 
+/** Last operation of each key that has one running. */
+const running = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs the operations on a key one after the other, in the order of the calls.
+ * Each makes several calls to AsyncStorage: two stores at once would mix their
+ * chunks, and a read during a store would see half of it.
+ */
+function inTurn<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const former = running.get(key);
+  const result = former ? former.then(operation, operation) : operation();
+  const forget = () => {
+    if (running.get(key) === result) {
+      running.delete(key);
+    }
+  };
+
+  running.set(key, result);
+  result.then(forget, forget);
+  return result;
+}
+
 /** Number of chunks that the key already has, 0 when unknown. */
 async function getStoredChunkCount(key: string): Promise<number> {
   const count = parseInt((await AsyncStorage.getItem(key)) ?? '', 10);
@@ -95,7 +117,12 @@ export async function storeAsync<T>(key: string, data: T): Promise<void> {
     throw new Error(`Cannot store empty data for key "${key}"`);
   }
 
+  // Before waiting for its turn: the caller may change the data in the meantime
   const chunks = splitIntoChunks(serialized);
+  return inTurn(key, () => writeChunks(key, chunks));
+}
+
+async function writeChunks(key: string, chunks: string[]): Promise<void> {
   const formerCount = await getStoredChunkCount(key);
 
   // Track written chunks for cleanup on failure
@@ -135,6 +162,10 @@ export async function storeAsync<T>(key: string, data: T): Promise<void> {
 export async function getAsync<T>(key: string): Promise<T> {
   validateKey(key);
 
+  return inTurn(key, () => readChunks<T>(key));
+}
+
+async function readChunks<T>(key: string): Promise<T> {
   const numberOfParts = await AsyncStorage.getItem(key);
 
   if (numberOfParts === null) {
@@ -193,7 +224,7 @@ export async function getAsync<T>(key: string): Promise<T> {
 export async function hasAsync(key: string): Promise<boolean> {
   validateKey(key);
 
-  return (await getStoredChunkCount(key)) > 0;
+  return (await inTurn(key, () => getStoredChunkCount(key))) > 0;
 }
 
 /**
@@ -208,6 +239,10 @@ export async function hasAsync(key: string): Promise<boolean> {
 export async function removeAsync(key: string): Promise<void> {
   validateKey(key);
 
+  return inTurn(key, () => removeChunks(key));
+}
+
+async function removeChunks(key: string): Promise<void> {
   const numberOfParts = await AsyncStorage.getItem(key);
 
   // If key doesn't exist, we're already done (idempotent)
