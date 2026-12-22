@@ -1,3 +1,11 @@
+## [1.2.3](https://github.com/maxgfr/huge-async-storage/compare/v1.2.2...v1.2.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* keep stored data whole when a replacement is interrupted ([cd04b72](https://github.com/maxgfr/huge-async-storage/commit/cd04b729ac0e4ee31512eab15f904459a4633a87))
+* ship the text of the MIT license ([7ccf645](https://github.com/maxgfr/huge-async-storage/commit/7ccf6450c232e4463253c5f278431ff0c839243f))
+
 ## [1.2.2](https://github.com/maxgfr/huge-async-storage/compare/v1.2.1...v1.2.2) (2026-12-22)
 
 
