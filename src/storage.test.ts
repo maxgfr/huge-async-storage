@@ -702,16 +702,61 @@ describe('with a working storage', () => {
     expect(await getAsync('key')).toBe('short');
   });
 
-  it('should leave nothing behind when overwriting fails midway', async () => {
-    await storeAsync('key', 'x'.repeat(2_500_000));
+  /** Makes the storage refuse to hold more than a number of characters. */
+  function limitStorage(limit: number) {
+    mockSetItem.mockImplementation(async (key, value) => {
+      const others = [...store].filter(([name]) => name !== key);
+      const used = others.reduce((sum, [, text]) => sum + text.length, 0);
+      if (used + value.length > limit) {
+        throw new Error('Storage full');
+      }
+      store.set(key, value);
+    });
+  }
+
+  it('should keep the former data when larger data does not fit', async () => {
+    const former = 'x'.repeat(1_500_000);
+    await storeAsync('key', former);
+    const entries = new Map(store);
+    limitStorage(3_000_000);
+
+    await expect(storeAsync('key', 'y'.repeat(3_500_000))).rejects.toThrow(
+      'Storage full',
+    );
+    expect(store).toEqual(entries);
+    expect(await getAsync('key')).toBe(former);
+  });
+
+  it('should keep the former data when only the chunk count fails', async () => {
+    await storeAsync('key', 'former');
     mockSetItem
       .mockImplementationOnce(async (key, value) => {
         store.set(key, value);
       })
       .mockRejectedValueOnce(new Error('Storage full'));
+    await expect(storeAsync('key', 'new')).rejects.toThrow('Storage full');
+    expect(await getAsync('key')).toBe('former');
+  });
+
+  it('should replace former data that cannot be read any more', async () => {
+    await storeAsync('key', 'former');
+    mockGetItem
+      .mockResolvedValueOnce('1')
+      .mockRejectedValueOnce(new Error('Row too big'));
+    await storeAsync('key', 'new');
+    expect(await getAsync('key')).toBe('new');
+  });
+
+  it('should leave nothing behind when the former data cannot be put back', async () => {
+    await storeAsync('key', 'x'.repeat(2_500_000));
+    mockSetItem
+      .mockImplementationOnce(async (key, value) => {
+        store.set(key, value);
+      })
+      .mockRejectedValue(new Error('Storage broken'));
 
     await expect(storeAsync('key', 'y'.repeat(2_500_000))).rejects.toThrow(
-      'Storage full',
+      'Storage broken',
     );
     expect(store.size).toBe(0);
     await expect(getAsync('key')).rejects.toThrow('No data found');

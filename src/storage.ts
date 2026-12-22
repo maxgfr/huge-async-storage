@@ -79,6 +79,34 @@ async function removeQuietly(keys: string[]): Promise<void> {
   }
 }
 
+/** Reads an entry, null when it is missing or unreadable. */
+async function readQuietly(key: string): Promise<string | null> {
+  try {
+    return await AsyncStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** Writes former chunks again, from the first one. Tells whether all could be. */
+async function putBack(
+  key: string,
+  chunks: (string | null)[],
+): Promise<boolean> {
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (chunk === null) {
+        return false;
+      }
+      await AsyncStorage.setItem(`${key}${i}`, chunk);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Storage keys of the chunks from one index to another, excluded. */
 function chunkKeys(key: string, from: number, to: number): string[] {
   return Array.from({length: Math.max(0, to - from)}, (_, i) => {
@@ -98,8 +126,9 @@ function validateKey(key: string): void {
 
 /**
  * Stores large data by splitting it into chunks, in place of any former data.
- * If the storage fails midway, nothing is left under the key: neither the new
- * data nor the former one, whose first chunks were already overwritten.
+ * If the storage fails midway, for example because it is full, the former data
+ * is put back. Nothing is left under the key when there was none, or when the
+ * storage refuses that too.
  * @param key - The storage key to use.
  * @param data - The data to store (will be JSON serialized).
  * @throws {Error} If key is invalid, data cannot be serialized, or storage fails.
@@ -125,23 +154,27 @@ export async function storeAsync<T>(key: string, data: T): Promise<void> {
 async function writeChunks(key: string, chunks: string[]): Promise<void> {
   const formerCount = await getStoredChunkCount(key);
 
-  // Track written chunks for cleanup on failure
+  // Track written chunks and what they replace, to undo them on failure
   let writtenChunks = 0;
+  const replaced: (string | null)[] = [];
 
   try {
     // Store chunks sequentially to ensure order and prevent race conditions
     for (let i = 0; i < chunks.length; i++) {
+      if (i < formerCount) {
+        replaced.push(await readQuietly(`${key}${i}`));
+      }
       await AsyncStorage.setItem(`${key}${i}`, chunks[i]);
       writtenChunks++;
     }
     // Store the chunk count as the last operation
     await AsyncStorage.setItem(key, String(chunks.length));
   } catch (error) {
-    // Cleanup partially written chunks on failure. Former data is intact as long
-    // as no chunk was written, and unusable after that.
-    if (writtenChunks > 0) {
-      const count = Math.max(writtenChunks, formerCount);
-      await removeQuietly([...chunkKeys(key, 0, count), key]);
+    // First the chunks that replace nothing: it makes room for the former ones
+    await removeQuietly(chunkKeys(key, formerCount, writtenChunks));
+    const restored = await putBack(key, replaced.slice(0, writtenChunks));
+    if (!restored || (formerCount === 0 && writtenChunks > 0)) {
+      await removeQuietly([...chunkKeys(key, 0, formerCount), key]);
     }
     throw error;
   }

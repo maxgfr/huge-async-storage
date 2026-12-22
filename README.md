@@ -9,7 +9,7 @@ A robust wrapper around [React Native's AsyncStorage](https://react-native-async
 - **Promise-based API**: Modern async/await syntax
 - **Error handling**: Comprehensive error messages for debugging
 - **Idempotent operations**: Safe to call multiple times
-- **Cleanup on failure**: Automatically removes partial data on storage errors
+- **Cleanup on failure**: Removes partial data and keeps the former data on storage errors
 - **Null-safety**: Handles missing or corrupted data gracefully
 
 ## Installation
@@ -63,7 +63,7 @@ Stores data by splitting it into manageable chunks and saving them to AsyncStora
 - Creates multiple keys in AsyncStorage: `key0`, `key1`, ..., `keyN` for data chunks
 - Stores chunk count under the original `key`
 - Removes the chunks that longer former data left under the same key
-- On failure, removes all partially written chunks; former data under the same key is lost too, as its first chunks were overwritten
+- On failure, for example when the storage is full, removes the new chunks and puts the former data back. If the storage refuses that too, nothing is left under the key
 
 #### Examples
 
@@ -248,8 +248,8 @@ try {
 |-------|-------|----------|
 | `Storage key cannot be empty` | Empty or whitespace key | Provide a valid key |
 | `No data found for key "x"` | Key doesn't exist | Check if data was stored |
-| `Invalid chunk count for key "x"` | Corrupted metadata | Remove and re-store data |
-| `Storage corruption: chunk N of M missing` | Partial data loss | Remove and re-store data |
+| `Invalid chunk count for key "x"` | Corrupted metadata, or a value that this library did not write | Store the data again. `removeAsync` refuses such a key |
+| `Storage corruption: chunk N of M missing` | Partial data loss | Store the data again |
 | `Failed to parse data for key "x"` | Invalid JSON | Check data integrity |
 
 ## Best Practices
@@ -307,7 +307,8 @@ await storeAsync('veryLongKeyNameThatWastesMemory', userData);
 - **Total Size**: Chunks count towards the total size of AsyncStorage, 6MB on Android unless you [increase it](https://react-native-async-storage.github.io/2.0/advanced/IncreaseDbSize/)
 - **Key Names**: `data` uses the entries `data0`, `data1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
 - **Concurrency**: Operations on the same key run one after the other, in the order of the calls, within one JavaScript runtime. A headless task or a second copy of this library does not wait for the others
-- **Memory Usage**: Retrieving very large data loads everything into memory
+- **Memory Usage**: Retrieving very large data loads everything into memory, and so does replacing it
+- **App killed while saving**: Replacing data of more than one chunk (1MB) takes several writes. If the app stops between them, the entry mixes old and new chunks: `getAsync` then usually fails to parse it, so keep a way to rebuild the data
 
 ## Platform Support
 
