@@ -1,3 +1,10 @@
+## [1.2.2](https://github.com/[secure]/huge-[secure]/compare/v1.2.1...v1.2.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* keep the former data when replacing it fails ([2daa3ce](https://github.com/[secure]/huge-[secure]/commit/2daa3cee98f5918c924d9239d43cda4915288e4e))
+
 ## [1.2.1](https://github.com/[secure]/huge-[secure]/compare/v1.2.0...v1.2.1) (2026-12-22)
 
 
