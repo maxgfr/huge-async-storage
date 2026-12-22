@@ -1,3 +1,15 @@
+# [1.2.0](https://github.com/[secure]/huge-[secure]/compare/v1.1.1...v1.2.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* store every character and clean up former chunks ([2f1a1e5](https://github.com/[secure]/huge-[secure]/commit/2f1a1e59c16d3a7731d646e1520f5e9b6347652d))
+
+
+### Features
+
+* add hasAsync ([742d7d8](https://github.com/[secure]/huge-[secure]/commit/742d7d8d1ab1b1ce270175ac87ce1b252ae1a800))
+
 ## [1.0.17](https://github.com/maxgfr/huge-async-storage/compare/v1.0.16...v1.0.17) (2024-07-12)
 
 
