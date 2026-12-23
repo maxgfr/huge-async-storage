@@ -1,3 +1,10 @@
+## [1.2.4](https://github.com/maxgfr/huge-async-storage/compare/v1.2.3...v1.2.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* use the AsyncStorage of the app instead of a second copy ([0a3f63b](https://github.com/maxgfr/huge-async-storage/commit/0a3f63be9ea0860960ff79d8e900ba6ca6e81192))
+
 ## [1.2.3](https://github.com/maxgfr/huge-async-storage/compare/v1.2.2...v1.2.3) (2026-12-22)
 
 
