@@ -22,6 +22,8 @@ npm install huge-async-storage @react-native-async-storage/async-storage
 
 AsyncStorage contains native code: React Native links it only when it is a direct dependency of your app.
 
+Versions 2 (from 2.2.0) and 3 of AsyncStorage work. With version 3, this library uses its default storage, the one that reads the data stored with version 2.
+
 ## Quick Start
 
 ```tsx
