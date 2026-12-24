@@ -1,3 +1,12 @@
+## [1.2.5](https://github.com/maxgfr/huge-async-storage/compare/v1.2.4...v1.2.5) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep the staged chunks when a former one cannot be removed ([7cc6543](https://github.com/maxgfr/huge-async-storage/commit/7cc6543e0519cbbc3dd5e094ce81ac3d68f7fe9e))
+* leave no chunk behind when the app stops during a first save ([a3f8a75](https://github.com/maxgfr/huge-async-storage/commit/a3f8a752fa365a8c0d37cc27cafd25bbc92287cd))
+* run the stores of different keys one after the other ([c3feaa9](https://github.com/maxgfr/huge-async-storage/commit/c3feaa9ebd7fee384e2c1f668aef12b3e68d216d))
+
 ## [1.2.4](https://github.com/maxgfr/huge-async-storage/compare/v1.2.3...v1.2.4) (2026-12-23)
 
 
