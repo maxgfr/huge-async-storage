@@ -62,6 +62,20 @@ function inTurn<T>(key: string, operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** Last store that runs, or waits, under any key. */
+let lastStore: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs the stores one after the other, whatever their keys. A store without
+ * room for the former and the new data removes the former one for a moment:
+ * another store must not take the room it needs to put it back.
+ */
+function storeInTurn(operation: () => Promise<void>): Promise<void> {
+  const result = lastStore.then(operation, operation);
+  lastStore = result;
+  return result;
+}
+
 /**
  * What the main entry of a key says. At rest it is only the number of chunks,
  * as in every version of this library. While data is being replaced:
@@ -179,7 +193,7 @@ export async function storeAsync<T>(key: string, data: T): Promise<void> {
 
   // Before waiting for its turn: the caller may change the data in the meantime
   const chunks = splitIntoChunks(serialized);
-  return inTurn(key, () => writeChunks(key, chunks));
+  return inTurn(key, () => storeInTurn(() => writeChunks(key, chunks)));
 }
 
 async function writeChunks(key: string, chunks: string[]): Promise<void> {

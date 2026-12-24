@@ -994,6 +994,21 @@ describe('with a working storage', () => {
     }
   });
 
+  it('should not lose data to another key that is stored at the same time', async () => {
+    await storeAsync('a', 'a'.repeat(2_400_000));
+    await storeAsync('b', 'b'.repeat(3_400_000));
+    limitStorage(6_000_000);
+
+    const [first, second] = await Promise.allSettled([
+      storeAsync('a', 'A'.repeat(3_400_000)),
+      storeAsync('b', 'B'.repeat(4_800_000)),
+    ]);
+    const kept = (result: PromiseSettledResult<void>, former: string) =>
+      result.status === 'fulfilled' ? former.toUpperCase() : former;
+    expect((await getAsync<string>('a'))[0]).toBe(kept(first, 'a'));
+    expect((await getAsync<string>('b'))[0]).toBe(kept(second, 'b'));
+  });
+
   it.each(['2foo', '1700000000000', '1.5', ' 2', '1/2/3', 'next 1', '[1,2]'])(
     'should not take %j for a chunk count',
     async text => {
