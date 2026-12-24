@@ -321,7 +321,7 @@ await storeAsync('veryLongKeyNameThatWastesMemory', userData);
 
 - **Chunk Size**: Fixed at 1MB per chunk for compatibility across platforms
 - **Total Size**: Chunks count towards the total size of AsyncStorage, 6MB on Android unless you [increase it](https://react-native-async-storage.github.io/2.0/advanced/IncreaseDbSize/). Replacing data is safest with room for the former and the new data together
-- **Key Names**: `data` uses the entries `data0`, `data1`... and `data.next0`, `data.next1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
+- **Key Names**: `data` uses the entries `data0`, `data1`... and `data.next0`, `data.next1`...: do not use both a key and the same key followed by a number or by `.next`, such as `page` and `page1`, or `page` and `page.next`
 - **Concurrency**: Operations on the same key run one after the other, in the order of the calls, and so do the stores of all keys, within one JavaScript runtime. A headless task or a second copy of this library does not wait for the others
 - **Memory Usage**: Retrieving very large data loads everything into memory, and so does storing it
 - **App killed while saving**: Replaced data survives it, except when the storage is [too full for both](#replacing-data). If the app stops during the first save of a key, `getAsync` throws a storage corruption error, and the chunks already written stay until `storeAsync` or `removeAsync` runs for that key
