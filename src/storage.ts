@@ -96,8 +96,9 @@ const chunkKey = (key: string, index: number) => `${key}${index}`;
 const stagingKey = (key: string, index: number) => `${key}.next${index}`;
 
 /**
- * Removes the chunks from one index to another, excluded, and the first staged
- * ones. Goes on when one cannot be removed, and fails at the end.
+ * Removes the chunks from one index to another, excluded, then the first staged
+ * ones. Goes on when one cannot be removed, and fails at the end. The staged
+ * ones stay if a chunk does: they may be what hides former data in its key.
  */
 async function removeEntries(
   key: string,
@@ -117,7 +118,8 @@ async function removeEntries(
   for (let i = from; i < to; i++) {
     await remove(chunkKey(key, i));
   }
-  for (let i = 0; i < staged; i++) {
+  const removable = failures.length > 0 ? 0 : staged;
+  for (let i = 0; i < removable; i++) {
     await remove(stagingKey(key, i));
   }
   if (failures.length > 0) {

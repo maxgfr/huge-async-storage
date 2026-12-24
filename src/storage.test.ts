@@ -943,6 +943,32 @@ describe('with a working storage', () => {
     expect(store.size).toBe(0);
   });
 
+  it('should not mix the former and the new data when a removal fails', async () => {
+    const next = 'b'.repeat(1_200_000);
+    await storeAsync('key', 'a'.repeat(1_200_000));
+
+    // The new data stays in its staging keys: key1 could not be moved
+    const write = mockSetItem.getMockImplementation()!;
+    mockSetItem.mockImplementation(async (key, value) => {
+      if (key === 'key1') {
+        throw new Error('Database locked');
+      }
+      return write(key, value);
+    });
+    await storeAsync('key', next);
+    expect(await getAsync('key')).toBe(next);
+
+    // Then the storage does not answer for a moment
+    mockRemoveItem
+      .mockRejectedValueOnce(new Error('Database locked'))
+      .mockRejectedValueOnce(new Error('Database locked'));
+    await expect(removeAsync('key')).rejects.toThrow('Database locked');
+    expect(await getAsync('key')).toBe(next);
+
+    await removeAsync('key');
+    expect(store.size).toBe(0);
+  });
+
   it.each(['2foo', '1700000000000', '1.5', ' 2', '1/2/3', 'next 1', '[1,2]'])(
     'should not take %j for a chunk count',
     async text => {
