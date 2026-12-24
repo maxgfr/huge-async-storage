@@ -218,11 +218,14 @@ async function writeFirst(
   chunks: string[],
   leftover: number,
 ): Promise<void> {
-  const extent = leftover > 0 ? Math.max(leftover, chunks.length) : 0;
+  const extent = Math.max(leftover, chunks.length);
+  // One chunk alone needs no trace: the next store always writes over it
+  const traced = leftover > 0 || chunks.length > 1;
   let written = 0;
 
   try {
-    if (extent > 0) {
+    if (traced) {
+      // If the app stops before the end, this tells what to remove
       await AsyncStorage.setItem(key, `0/${extent}`);
     }
     // Store chunks sequentially to ensure order and prevent race conditions
@@ -232,14 +235,14 @@ async function writeFirst(
     // Store the chunk count as the last operation
     await AsyncStorage.setItem(
       key,
-      extent > 0 ? `${chunks.length}/${extent}` : String(chunks.length),
+      leftover > 0 ? `${chunks.length}/${extent}` : String(chunks.length),
     );
   } catch (error) {
-    await undoFirst(key, Math.max(written, extent), extent);
+    await undoFirst(key, traced ? extent : written, leftover, traced);
     throw error;
   }
 
-  if (extent > 0) {
+  if (leftover > 0) {
     await tidy(key, chunks.length, extent);
   }
 }
@@ -247,11 +250,12 @@ async function writeFirst(
 async function undoFirst(
   key: string,
   written: number,
-  extent: number,
+  staged: number,
+  traced: boolean,
 ): Promise<void> {
   try {
-    await removeEntries(key, 0, written, extent);
-    if (extent > 0) {
+    await removeEntries(key, 0, written, staged);
+    if (traced) {
       await AsyncStorage.removeItem(key);
     }
   } catch {

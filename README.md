@@ -265,7 +265,7 @@ try {
 | `No data found for key "x"` | Key doesn't exist | Check if data was stored |
 | `Invalid chunk count for key "x"` | Corrupted metadata, or a value that this library did not write | Store the data again. `removeAsync` refuses such a key |
 | `Storage corruption: chunk N of M missing` | Partial data loss | Store the data again |
-| `Storage corruption: the last write did not finish` | The app stopped, or the storage failed, while there was no room for both the former and the new data | Store the data again |
+| `Storage corruption: the last write did not finish` | The app stopped during the first save, or it stopped, or the storage failed, while there was no room for both the former and the new data | Store the data again |
 | `Failed to parse data for key "x"` | Invalid JSON | Check data integrity |
 
 ## Best Practices
@@ -324,7 +324,7 @@ await storeAsync('veryLongKeyNameThatWastesMemory', userData);
 - **Key Names**: `data` uses the entries `data0`, `data1`... and `data.next0`, `data.next1`...: do not use both a key and the same key followed by a number, such as `page` and `page1`
 - **Concurrency**: Operations on the same key run one after the other, in the order of the calls, within one JavaScript runtime. A headless task or a second copy of this library does not wait for the others
 - **Memory Usage**: Retrieving very large data loads everything into memory, and so does storing it
-- **App killed while saving**: Replaced data survives it, except when the storage is [too full for both](#replacing-data). If the app stops during the first save of a key, the chunks already written stay until data is stored under that key again
+- **App killed while saving**: Replaced data survives it, except when the storage is [too full for both](#replacing-data). If the app stops during the first save of a key, `getAsync` throws a storage corruption error, and the chunks already written stay until `storeAsync` or `removeAsync` runs for that key
 
 ## Platform Support
 

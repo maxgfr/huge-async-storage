@@ -57,13 +57,14 @@ describe('storeAsync', () => {
       await storeAsync('large', largeData);
 
       expect(mockSetItem.mock.calls.map(([key]) => key)).toEqual([
+        'large',
         'large0',
         'large1',
         'large2',
         'large',
       ]);
       expect(mockSetItem).toHaveBeenLastCalledWith('large', '3');
-      const chunks = mockSetItem.mock.calls.slice(0, 3).map(([, text]) => text);
+      const chunks = mockSetItem.mock.calls.slice(1, 4).map(([, text]) => text);
       expect(chunks.map(chunk => chunk.length)).toEqual([
         1_000_000, 1_000_000, 400_011,
       ]);
@@ -177,7 +178,7 @@ describe('storeAsync', () => {
 
       await storeAsync('over', overChunkData);
 
-      expect(mockSetItem).toHaveBeenCalledTimes(3); // 2 chunks + count
+      expect(mockSetItem).toHaveBeenCalledTimes(4); // trace + 2 chunks + count
     });
   });
 });
@@ -706,9 +707,9 @@ describe('with a working storage', () => {
 
   it('should remove the chunks that shorter data no longer uses', async () => {
     await storeAsync('key', 'x'.repeat(2_500_000));
-    expect([...store.keys()]).toEqual(['key0', 'key1', 'key2', 'key']);
+    expect([...store.keys()]).toEqual(['key', 'key0', 'key1', 'key2']);
     await storeAsync('key', 'short');
-    expect([...store.keys()]).toEqual(['key0', 'key']);
+    expect([...store.keys()]).toEqual(['key', 'key0']);
     expect(await getAsync('key')).toBe('short');
   });
 
@@ -816,7 +817,7 @@ describe('with a working storage', () => {
     await Promise.all([first, second]);
     expect(await read).toEqual({text: 'short'});
     expect(await other).toBe(false);
-    expect([...store.keys()]).toEqual(['key0', 'key']);
+    expect([...store.keys()]).toEqual(['key', 'key0']);
   });
 
   it('should go on after an operation that failed', async () => {
@@ -967,6 +968,30 @@ describe('with a working storage', () => {
 
     await removeAsync('key');
     expect(store.size).toBe(0);
+  });
+
+  it('should not lose a chunk of a first store that the app did not finish', async () => {
+    const write = mockSetItem.getMockImplementation()!;
+    for (let moment = 0; moment < 5; moment++) {
+      store.clear();
+      let calls = 0;
+      mockSetItem.mockImplementation((key, value) =>
+        // The app stops: nothing answers any more
+        calls++ < moment ? write(key, value) : new Promise(() => {}),
+      );
+      jest.isolateModules(() => {
+        const library = require('./storage') as typeof import('./storage');
+        library.storeAsync('key', 'private '.repeat(300_000));
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect(store.size).toBe(moment);
+
+      // The app starts again
+      mockSetItem.mockImplementation(write);
+      expect(await hasAsync('key')).toBe(false);
+      await removeAsync('key');
+      expect(store.size).toBe(0);
+    }
   });
 
   it.each(['2foo', '1700000000000', '1.5', ' 2', '1/2/3', 'next 1', '[1,2]'])(
